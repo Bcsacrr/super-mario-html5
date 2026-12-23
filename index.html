@@ -62,6 +62,9 @@
 const W = 256, H = 240, T = 16, TW = 212, TH = 15;
 const CAM_MAX = TW * T - W;
 const POLE_X = 198 * 16 + 8;     // flagpole centre x (3176)
+const CHAR_ID = 'mario';          // 'mario' | 'miao'
+const CHAR_NAME = 'MARIO';      // HUD name
+const BEST_KEY = CHAR_ID === 'mario' ? 'smb11_best' : 'miaoer_best';
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d');
 ctx.imageSmoothingEnabled = false;
@@ -414,6 +417,7 @@ const FRAME_DEF = {
 };
 const FONT_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ©!-×.';
 
+
 function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
 
 let TC = {}, TCQ = [], TCOIN = [], TBRICK = [], CV = {}, MUSH_R = null, MUSH_G = null;
@@ -451,22 +455,37 @@ function buildCvs() {
     2: [[RED, ORG], [OL1, WHT], [OL2, WHT]],
     3: [[RED, GRN], [OL1, WHT], [OL2, WHT]]
   };
+  const hasMiaoArt = (CHAR_ID === 'miao' && typeof MIAO_ART !== 'undefined');
   for (const name in FRAME_DEF) {
     const [sx, sy, sw, sh] = FRAME_DEF[name];
     const isMario = name[0] === 'm' && name[1] === 's' || name[0] === 'm' && name[1] === 'b';
+    const art = hasMiaoArt ? MIAO_ART[name] : null;
     const variants = [null, null, null, null];
     for (let v = 0; v < 4; v++) {
       const c = makeCanvas(sw, sh), x = c.getContext('2d');
-      x.drawImage(IMG.sprites, sx, sy, sw, sh, 0, 0, sw, sh);
-      if (v > 0 && isMario) {
-        const id = x.getImageData(0, 0, sw, sh), d = id.data, map = VFORM[v];
-        for (let i = 0; i < d.length; i += 4) {
-          if (!d[i + 3]) continue;
-          for (const [a, b] of map) {
-            if (d[i] === a[0] && d[i + 1] === a[1] && d[i + 2] === a[2]) { d[i] = b[0]; d[i + 1] = b[1]; d[i + 2] = b[2]; break; }
+      if (art) {
+        const pal = MIAO_PALS[v];
+        for (let yy = 0; yy < art.length; yy++) {
+          const row = art[yy];
+          for (let xx = 0; xx < row.length; xx++) {
+            const ch = row[xx]; if (ch === '.') continue;
+            const col = pal[ch]; if (!col) continue;
+            x.fillStyle = 'rgb(' + col[0] + ',' + col[1] + ',' + col[2] + ')';
+            x.fillRect(xx, yy, 1, 1);
           }
         }
-        x.putImageData(id, 0, 0);
+      } else {
+        x.drawImage(IMG.sprites, sx, sy, sw, sh, 0, 0, sw, sh);
+        if (v > 0 && isMario) {
+          const id = x.getImageData(0, 0, sw, sh), d = id.data, map = VFORM[v];
+          for (let i = 0; i < d.length; i += 4) {
+            if (!d[i + 3]) continue;
+            for (const [a, b] of map) {
+              if (d[i] === a[0] && d[i + 1] === a[1] && d[i + 2] === a[2]) { d[i] = b[0]; d[i + 1] = b[1]; d[i + 2] = b[2]; break; }
+            }
+          }
+          x.putImageData(id, 0, 0);
+        }
       }
       variants[v] = c;
     }
@@ -526,8 +545,8 @@ const mario = {
   dead: false, dieT: 0, pit: false, fireT: 0, flagMode: 0
 };
 
-function loadBest() { try { G.best = +(localStorage.getItem('smb11_best') || 0) || 0; } catch (_) { G.best = 0; } }
-function saveBest() { try { if (G.score > G.best) { G.best = G.score; localStorage.setItem('smb11_best', String(G.best)); } } catch (_) {} }
+function loadBest() { try { G.best = +(localStorage.getItem(BEST_KEY) || 0) || 0; } catch (_) { G.best = 0; } }
+function saveBest() { try { if (G.score > G.best) { G.best = G.score; localStorage.setItem(BEST_KEY, String(G.best)); } } catch (_) {} }
 
 /* ---------------- tile helpers ---------------- */
 function at(tx, ty) {
@@ -1241,7 +1260,7 @@ function blitCv(c, x, y, flip) {
 }
 
 function drawHUD() {
-  text('MARIO', 24, 14); text(pad(G.score, 6), 24, 24);
+  text(CHAR_NAME, 24, 14); text(pad(G.score, 6), 24, 24);
   ctx.drawImage(IMG.tiles, 240, 16, 16, 16, 88, 18, 16, 16);
   text('×' + pad(G.coins, 2), 106, 24);
   text('WORLD', 144, 14); text('1-1', 152, 24);
@@ -1368,6 +1387,7 @@ function drawWorld() {
 }
 
 function drawTitle() {
+  if (CHAR_ID === 'miao') { drawTitleMiao(); return; }
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
   ctx.drawImage(IMG.tiles, 0, 128, 176, 80, 40, 22, 176, 80);
   if (Math.floor(G.t / 30) % 2 === 0) textCenter('PRESS ENTER', 114);
@@ -1379,6 +1399,35 @@ function drawTitle() {
   ctx.drawImage(TCQ[[0, 0, 1, 2, 1][Math.floor(G.t / 10) % 5]], 120, 208);
   ctx.drawImage(CV.ms_idle[0], 76, 208);
   ctx.drawImage(CV.g1[0], 172, 208);
+}
+function drawTitleMiao() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  // 中文大标题（描边 + 阴影）
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 46px "Microsoft YaHei","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","WenQuanYi Micro Hei",sans-serif';
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#5a120c';
+  ctx.fillText('超级苗儿', 128, 53);
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#8c1f14';
+  ctx.strokeText('超级苗儿', 128, 48);
+  ctx.fillStyle = '#ffd84a';
+  ctx.fillText('超级苗儿', 128, 48);
+  ctx.fillStyle = '#fff3b8';
+  ctx.fillText('超级苗儿', 128, 47);
+  ctx.restore();
+  textCenter('SUPER MIAOER', 80);
+  if (Math.floor(G.t / 30) % 2 === 0) textCenter('PRESS ENTER', 102);
+  textCenter('1 PLAYER GAME', 118);
+  textCenter('TOP- ' + pad(G.best, 6), 134);
+  textCenter('©2026 MIAOER', 148);
+  // 装饰条：地面 + 问号砖 + 板栗仔 + 2 倍大的主角
+  for (let x = 0; x < W; x += 16) ctx.drawImage(TC['G'], x, 224);
+  ctx.drawImage(TCQ[[0, 0, 1, 2, 1][Math.floor(G.t / 10) % 5]], 126, 208);
+  ctx.drawImage(CV.g1[0], 178, 208);
+  ctx.drawImage(CV.mb_idle[0], 52, 160, 32, 64);
 }
 function drawGameOver() {
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
