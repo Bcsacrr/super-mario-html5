@@ -3,6 +3,8 @@
 一个**单 HTML 文件**的《超级马里奥兄弟》World 1-1 网页复刻版：零外部依赖、零构建步骤、打开即玩，电脑键盘和手机触屏都能跑。
 
 > 在线试玩：https://bcsacrr.github.io/super-mario-html5/
+>
+> 姊妹版（同一套逻辑与关卡，主角换成“苗儿”）：https://bcsacrr.github.io/super-miaoer/
 
 ## 特性
 
