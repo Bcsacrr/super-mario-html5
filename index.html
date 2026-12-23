@@ -1,0 +1,1448 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>Super Mario Bros. · World 1-1 (HTML5)</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+  #c{display:block;background:#000;image-rendering:pixelated;image-rendering:crisp-edges}
+  #topbar{position:fixed;top:calc(6px + env(safe-area-inset-top,0px));right:calc(6px + env(safe-area-inset-right,0px));display:flex;gap:6px;z-index:6}
+  #topbar button{width:40px;height:40px;border-radius:11px;border:1px solid rgba(255,255,255,.22);background:rgba(0,0,0,.42);color:#fff;font:700 16px/1 system-ui,sans-serif;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;touch-action:none}
+  #topbar button:active{background:rgba(255,255,255,.3);color:#000}
+  #topbar button.off{opacity:.45;text-decoration:line-through}
+  #controls{position:fixed;inset:0;z-index:5;pointer-events:none;display:none}
+  body.touch #controls{display:block}
+  .pad{position:absolute;bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;align-items:flex-end;pointer-events:none;--bs:clamp(54px,15.5vmin,86px)}
+  #padL{left:calc(12px + env(safe-area-inset-left,0px));display:grid;grid-template-columns:var(--bs) var(--bs);grid-template-rows:calc(var(--bs)*.56) var(--bs);gap:8px;justify-items:center}
+  #padR{right:calc(12px + env(safe-area-inset-right,0px))}
+  .btn{pointer-events:auto;width:var(--bs);height:var(--bs);border-radius:50%;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.3);color:#fff;font:700 calc(var(--bs)*.34)/1 system-ui,sans-serif;display:flex;align-items:center;justify-content:center;touch-action:none;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+  .btn.on{background:rgba(255,255,255,.42);color:#111;border-color:#fff}
+  #padL .down{grid-column:1/3;width:calc(var(--bs)*.98);height:calc(var(--bs)*.56);border-radius:16px;font-size:calc(var(--bs)*.24)}
+  #padR .b{margin-bottom:calc(var(--bs)*.05);margin-right:calc(var(--bs)*-.18)}
+  #padR .a{margin-bottom:calc(var(--bs)*.55)}
+  #hint{position:fixed;left:0;right:0;bottom:8px;text-align:center;color:#8a93a3;font:12px/1.4 system-ui,sans-serif;z-index:1;pointer-events:none}
+  @media (pointer:coarse){#hint{display:none}}
+  body.touch #hint{display:none}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" width="256" height="240"></canvas></div>
+<div id="topbar">
+  <button id="bMute" title="静音 (M)">♪</button>
+  <button id="bPause" title="暂停 (P)">❚❚</button>
+  <button id="bFull" title="全屏">⛶</button>
+</div>
+<div id="controls">
+  <div class="pad" id="padL">
+    <div class="btn down" data-k="down">▼</div>
+    <div class="btn" data-k="left">◀</div>
+    <div class="btn" data-k="right">▶</div>
+  </div>
+  <div class="pad" id="padR">
+    <div class="btn b" data-k="run">B</div>
+    <div class="btn a" data-k="jump">A</div>
+  </div>
+</div>
+<div id="hint">←/→ 移动 · Z/空格 跳 · X/Shift 跑·火球 · ↓ 蹲 · P 暂停 · M 静音</div>
+<script>
+'use strict';
+/* =====================================================================
+   Super Mario Bros. — World 1-1  (single-file HTML5 remake)
+   - authentic NES sprite tiles (embedded base64) + NES-style WebAudio synth
+   - fixed 60Hz timestep, 256x240 internal resolution, keyboard + touch
+   ===================================================================== */
+
+/* ---------------- canvas & scaling ---------------- */
+const W = 256, H = 240, T = 16, TW = 212, TH = 15;
+const CAM_MAX = TW * T - W;
+const POLE_X = 198 * 16 + 8;     // flagpole centre x (3176)
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+function fit() {
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = Math.floor(W * s) + 'px';
+  cv.style.height = Math.floor(H * s) + 'px';
+}
+addEventListener('resize', fit);
+addEventListener('orientationchange', () => setTimeout(fit, 120));
+fit();
+
+/* ---------------- input ---------------- */
+const keys = { left: false, right: false, down: false, jump: false, run: false };
+const pressed = { jump: false, run: false, start: false, pause: false };
+const KEYMAP = {
+  ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
+  ArrowDown: 'down', KeyS: 'down',
+  ArrowUp: 'jump', KeyW: 'jump', Space: 'jump', KeyZ: 'jump', KeyK: 'jump',
+  KeyX: 'run', KeyJ: 'run', ShiftLeft: 'run', ShiftRight: 'run'
+};
+addEventListener('keydown', e => {
+  const k = KEYMAP[e.code];
+  if (k) {
+    e.preventDefault();
+    if (e.repeat) return;
+    if ((k === 'jump' || k === 'run') && !keys[k]) pressed[k] = true;
+    keys[k] = true;
+    AudioSys.unlock();
+    return;
+  }
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+    e.preventDefault();
+    if (!e.repeat) { pressed.start = true; AudioSys.unlock(); }
+    return;
+  }
+  if (e.code === 'KeyP' || e.code === 'Escape') { if (!e.repeat) pressed.pause = true; return; }
+  if (e.code === 'KeyM') { if (!e.repeat) { AudioSys.unlock(); doMute(); } return; }
+});
+addEventListener('keyup', e => {
+  const k = KEYMAP[e.code];
+  if (k) { keys[k] = false; e.preventDefault(); }
+});
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+function isTouchDevice() {
+  return ('ontouchstart' in window) || navigator.maxTouchPoints > 0 || matchMedia('(pointer:coarse)').matches;
+}
+if (isTouchDevice()) document.body.classList.add('touch');
+
+// on-screen pad buttons
+document.querySelectorAll('.btn[data-k]').forEach(el => {
+  const k = el.dataset.k;
+  const down = e => {
+    e.preventDefault(); e.stopPropagation();
+    AudioSys.unlock();
+    if (k === 'jump' || k === 'run') { if (!keys[k]) pressed[k] = true; }
+    else if (!keys[k] && G.state !== 'play' && G.state !== 'flag') pressed.start = true;
+    keys[k] = true;
+    el.classList.add('on');
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+  };
+  const up = e => { e.preventDefault(); keys[k] = false; el.classList.remove('on'); };
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
+  el.addEventListener('lostpointercapture', up);
+});
+// tapping the canvas starts / unlocks
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  AudioSys.unlock();
+  pressed.start = true;
+});
+addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch') document.body.classList.add('touch');
+  AudioSys.unlock();
+}, { passive: true });
+document.addEventListener('contextmenu', e => e.preventDefault());
+
+/* ---------------- audio: NES-style WebAudio synth ---------------- */
+const AudioSys = (() => {
+  let ac = null, master = null, musicBus = null, sfxBus = null, noiseBuf = null;
+  let muted = false;
+  const waves = {};
+  const hz = n => 440 * Math.pow(2, (n - 69) / 12);
+
+  function makePulse(duty) {
+    const N = 32, real = new Float32Array(N), imag = new Float32Array(N);
+    for (let k = 1; k < N; k++) {
+      real[k] = (2 / (k * Math.PI)) * Math.sin(2 * Math.PI * k * duty);
+      imag[k] = (2 / (k * Math.PI)) * (1 - Math.cos(2 * Math.PI * k * duty));
+    }
+    return ac.createPeriodicWave(real, imag, { disableNormalization: false });
+  }
+  function makeNoise() {
+    const b = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+    const d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    return b;
+  }
+  function unlock() {
+    if (!ac) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      try { ac = new AC(); } catch (_) { return; }
+      master = ac.createGain(); master.gain.value = 0.85; master.connect(ac.destination);
+      musicBus = ac.createGain(); musicBus.gain.value = 0.40; musicBus.connect(master);
+      sfxBus = ac.createGain(); sfxBus.gain.value = 0.95; sfxBus.connect(master);
+      waves.p12 = makePulse(0.125); waves.p25 = makePulse(0.25); waves.p50 = makePulse(0.5);
+      noiseBuf = makeNoise();
+    }
+    if (ac.state === 'suspended' && !userPaused) ac.resume();
+  }
+  let userPaused = false;
+  function mkOsc(wave) {
+    const o = ac.createOscillator();
+    if (wave === 'tri') o.type = 'triangle';
+    else if (wave === 'sq') o.type = 'square';
+    else o.setPeriodicWave(waves[wave] || waves.p50);
+    return o;
+  }
+  function tone(t, freq, dur, wave, vol, dest) {
+    if (!ac || muted) return;
+    const o = mkOsc(wave), g = ac.createGain();
+    o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.004);
+    g.gain.setValueAtTime(vol, Math.max(t + 0.005, t + dur * 0.70));
+    g.gain.exponentialRampToValueAtTime(0.0008, t + dur * 0.98);
+    o.connect(g); g.connect(dest || sfxBus);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  function sweep(t, f0, f1, dur, wave, vol, dest) {
+    if (!ac || muted) return;
+    const o = mkOsc(wave), g = ac.createGain();
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+    o.connect(g); g.connect(dest || sfxBus);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  function noise(t, dur, vol, rate, dest) {
+    if (!ac || muted) return;
+    const s = ac.createBufferSource();
+    s.buffer = noiseBuf; s.playbackRate.value = rate || 1;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+    s.connect(g); g.connect(dest || sfxBus);
+    s.start(t, Math.random() * 0.5, dur + 0.02);
+  }
+  function seq(notes, wave, vol, bus, t0) {
+    if (!ac || muted) return;
+    let t = (t0 !== undefined) ? t0 : ac.currentTime + 0.012;
+    for (const [f, d] of notes) { if (f > 0) tone(t, f, d, wave, vol, bus); t += d; }
+    return t;
+  }
+
+  /* ---- sound effects ---- */
+  const sfx = {
+    jump() { if (ac) sweep(ac.currentTime, 320, 760, 0.2, 'p25', 0.2); },
+    bigjump() { if (ac) sweep(ac.currentTime, 200, 540, 0.24, 'p25', 0.2); },
+    coin() { if (!ac) return; const t = ac.currentTime; tone(t, hz(83), 0.075, 'p50', 0.19); tone(t + 0.075, hz(88), 0.42, 'p50', 0.19); },
+    stomp() { if (!ac) return; const t = ac.currentTime; sweep(t, 560, 130, 0.12, 'p50', 0.22); noise(t, 0.05, 0.09, 1.6); },
+    bump() { if (ac) sweep(ac.currentTime, 190, 90, 0.09, 'p50', 0.26); },
+    brk() { if (!ac) return; const t = ac.currentTime; noise(t, 0.22, 0.28, 1.0); sweep(t, 420, 90, 0.2, 'p50', 0.2); },
+    sprout() { if (ac) seq([[523, .05], [659, .05], [784, .05], [1047, .05], [1319, .05], [1568, .11]], 'p50', 0.15); },
+    power() {
+      if (!ac) return;
+      const pat = [[523, .04], [659, .04], [784, .04], [1047, .04], [1319, .04], [1568, .04]];
+      seq([...pat, ...pat, ...pat, [523, .09], [659, .09], [784, .09], [1047, .09], [1319, .09], [1568, .34]], 'p50', 0.15);
+    },
+    oneup() { if (ac) seq([[hz(76), .1], [hz(79), .1], [hz(88), .1], [hz(84), .1], [hz(86), .12], [hz(91), .3]], 'p50', 0.17); },
+    fire() { if (!ac) return; const t = ac.currentTime; sweep(t, 920, 180, 0.12, 'p25', 0.19); noise(t, 0.06, 0.07, 1.8); },
+    kick() { if (ac) sweep(ac.currentTime, 280, 760, 0.09, 'p25', 0.2); },
+    pipe() { if (ac) sweep(ac.currentTime, 300, 90, 0.3, 'tri', 0.3); },
+    pause() { if (ac) seq([[988, .06], [0, .03], [988, .06], [0, .03], [988, .09], [1319, .12]], 'p25', 0.16); },
+    firework() { if (!ac) return; const t = ac.currentTime; noise(t, 0.4, 0.28, 0.6); sweep(t, 300, 60, 0.35, 'p50', 0.18); },
+    flagpole() { if (ac) sweep(ac.currentTime, 1100, 140, 0.55, 'p25', 0.2); },
+    tick() { if (ac) tone(ac.currentTime, hz(88), 0.028, 'p25', 0.07); },
+    timeup() { if (ac) seq([[hz(83), .05], [0, .05], [hz(83), .05], [0, .05], [hz(83), .05]], 'p50', 0.15); }
+  };
+
+  /* ---- one-shot jingles (pulse 50%) ---- */
+  const jingles = {
+    die: [[71, .12], [77, .12], [0, .12], [77, .12], [0, .05], [77, .15], [76, .12], [74, .12], [72, .12], [67, .12], [64, .35], [55, .35], [48, .6]],
+    gameover: [[60, .25], [55, .25], [52, .5], [57, .17], [59, .17], [57, .17], [56, .33], [58, .33], [56, .6]],
+    clear: [[67, .12], [72, .12], [76, .12], [79, .12], [84, .12], [88, .12], [91, .35], [88, .35],
+            [68, .12], [72, .12], [75, .12], [80, .12], [84, .12], [87, .12], [92, .35], [87, .35],
+            [70, .12], [74, .12], [77, .12], [82, .12], [86, .12], [89, .12], [94, .35], [94, .12], [94, .12], [94, .12], [96, .8]]
+  };
+  function jingle(name) {
+    if (!ac || muted) return;
+    const src = jingles[name]; if (!src) return;
+    seq(src.map(([n, d]) => [n > 0 ? hz(n) : 0, d]), 'p50', 0.17, sfxBus, ac.currentTime + 0.03);
+  }
+
+  /* ---- overworld theme (16th-note units) ---- */
+  const THEME = [
+    [76, 1], [76, 1], [0, 1], [76, 1], [0, 1], [72, 1], [76, 1], [0, 1], [79, 1], [0, 3], [67, 1], [0, 3],
+    [72, 1], [0, 2], [67, 1], [0, 2], [64, 1], [0, 2], [69, 1], [0, 1], [71, 1], [0, 1], [70, 1], [69, 1], [0, 1],
+    [67, 1], [76, 1], [79, 1], [81, 1], [0, 1], [77, 1], [79, 1], [0, 1], [76, 1], [0, 1], [72, 1], [74, 1], [71, 1], [0, 2],
+    [72, 1], [0, 2], [67, 1], [0, 2], [64, 1], [0, 2], [69, 1], [0, 1], [71, 1], [0, 1], [70, 1], [69, 1], [0, 1],
+    [67, 1], [76, 1], [79, 1], [81, 1], [0, 1], [77, 1], [79, 1], [0, 1], [76, 1], [0, 1], [72, 1], [74, 1], [71, 1], [0, 2],
+    [0, 2], [79, 1], [78, 1], [77, 1], [75, 1], [0, 1], [76, 1], [0, 1], [68, 1], [69, 1], [72, 1], [0, 1], [69, 1], [72, 1], [74, 1],
+    [0, 2], [79, 1], [78, 1], [77, 1], [75, 1], [0, 1], [76, 1], [0, 1], [84, 1], [0, 1], [84, 1], [84, 1], [0, 4],
+    [0, 2], [79, 1], [78, 1], [77, 1], [75, 1], [0, 1], [76, 1], [0, 1], [68, 1], [69, 1], [72, 1], [0, 1], [69, 1], [72, 1], [74, 1],
+    [0, 2], [75, 1], [0, 2], [74, 1], [0, 2], [72, 1], [0, 6]
+  ];
+  const BASS = [
+    [50, 1], [50, 1], [0, 1], [50, 1], [0, 1], [50, 1], [50, 1], [0, 1], [55, 1], [0, 3], [43, 1], [0, 3],
+    [55, 1], [0, 2], [52, 1], [0, 2], [48, 1], [0, 2], [53, 1], [0, 1], [55, 1], [0, 1], [54, 1], [53, 1], [0, 1],
+    [52, 1], [60, 1], [64, 1], [65, 1], [0, 1], [62, 1], [64, 1], [0, 1], [60, 1], [0, 1], [57, 1], [59, 1], [55, 1], [0, 2],
+    [55, 1], [0, 2], [52, 1], [0, 2], [48, 1], [0, 2], [53, 1], [0, 1], [55, 1], [0, 1], [54, 1], [53, 1], [0, 1],
+    [52, 1], [60, 1], [64, 1], [65, 1], [0, 1], [62, 1], [64, 1], [0, 1], [60, 1], [0, 1], [57, 1], [59, 1], [55, 1], [0, 2],
+    [48, 1], [0, 2], [55, 1], [0, 2], [60, 1], [0, 1], [53, 1], [0, 2], [60, 1], [60, 1], [0, 1], [53, 1], [0, 1],
+    [48, 1], [0, 2], [52, 1], [0, 2], [55, 1], [60, 1], [0, 1], [53, 1], [0, 2], [60, 1], [60, 1], [0, 1], [53, 1], [0, 1],
+    [48, 1], [0, 2], [55, 1], [0, 2], [60, 1], [0, 1], [53, 1], [0, 2], [60, 1], [60, 1], [0, 1], [53, 1], [0, 1],
+    [56, 1], [0, 2], [58, 1], [0, 2], [60, 1], [0, 2], [55, 1], [55, 1], [0, 1], [43, 1], [0, 2]
+  ];
+  const HAT = [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1];
+  let mOn = false, mInt = null, step = 0.1, hurry = false;
+  let mI = 0, mT = 0, bI = 0, bT = 0, hI = 0, hT = 0;
+
+  function musReset() {
+    const t = ac.currentTime + 0.08;
+    mI = 0; bI = 0; hI = 0; mT = t; bT = t; hT = t;
+  }
+  function musTick() {
+    if (!ac || !mOn) return;
+    if (ac.state !== 'running') return;
+    if (muted) {
+      const t = ac.currentTime + 0.08;
+      if (mT < t) mT = t; if (bT < t) bT = t; if (hT < t) hT = t;
+      return;
+    }
+    const horizon = ac.currentTime + 0.28;
+    while (mOn && mT < horizon) {
+      const [n, d] = THEME[mI];
+      if (n) tone(mT, hz(n), Math.min(0.3, d * step * 0.92), 'p50', 0.20, musicBus);
+      mT += d * step; if (++mI >= THEME.length) mI = 0;
+    }
+    while (mOn && bT < horizon) {
+      const [n, d] = BASS[bI];
+      if (n) tone(bT, hz(n), Math.min(0.3, d * step * 0.9), 'tri', 0.20, musicBus);
+      bT += d * step; if (++bI >= BASS.length) bI = 0;
+    }
+    while (mOn && hT < horizon) {
+      if (HAT[hI % 16]) noise(hT, 0.018, 0.032, 2.2, musicBus);
+      if (hI % 16 === 4 || hI % 16 === 12) noise(hT, 0.05, 0.045, 0.9, musicBus);
+      hT += step; hI++;
+    }
+  }
+  function musicStart() {
+    if (!ac) return;
+    mOn = true;
+    if (!mInt) mInt = setInterval(musTick, 40);
+    musReset(); musTick();
+  }
+  function musicStop() { mOn = false; }
+  function musicHurry(h) {
+    if (h === hurry) return;
+    hurry = h; step = h ? 0.075 : 0.1;
+    if (mOn && ac) musReset();
+  }
+  function pauseAudio(p) {
+    if (!ac) return;
+    userPaused = !!p;
+    if (p) ac.suspend(); else ac.resume();
+  }
+  function toggleMute() {
+    muted = !muted;
+    if (master) master.gain.value = muted ? 0 : 0.85;
+    return muted;
+  }
+  return {
+    unlock, sfx, jingle, musicStart, musicStop, musicHurry, pauseAudio, toggleMute,
+    get muted() { return muted; }
+  };
+})();
+
+/* ---------------- embedded assets ---------------- */
+const IMG = {};
+let loaded = 0;
+const SRC = {
+  sprites: 'data:image/png;base64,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',
+  tiles: 'data:image/png;base64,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',
+  font: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIgAAAAYAgMAAABcsl2CAAAACVBMVEUAAAD8/Pz///+g+QLzAAAAAXRSTlMAQObYZgAAAR9JREFUKM+NklHKxCAMhCNsXv6nPuh9UugBIsT7X+X/oi7LQgtb0SbpmMwMFRG1Ys1bFB+uPoLY1WZsI0YAOSh4FUouvGqu6mwOFwdBsZhEsUoXCnzcK+EfiNIjmwxfQ70mnJNrG9KMzyHcVfKMv7rUo1iQrhG6oy8uai3QQTa1CCf034pcfnmUqXjCuQQ3CM5N78yT2RJdnTgiKO2Ftg3xDelWBS8/EFmQDgSqCRkyIbEB0E9IUJnzMxl06bVP03oMk1ltnm5tSPdJd1nm3VdVLWIrau6xFBBJu9Ygdhr5w5NGj1DuPEKwAkOOlz473WhT/DwTchy3EDV1tauot3jdD5vM5SqcUZ645N9ynkn3oUtaNKBLCJe/Z+lv0XeQf+mKZkgRb7q6AAAAAElFTkSuQmCC'
+};
+for (const k in SRC) {
+  const im = new Image();
+  im.onload = () => { if (++loaded === 3) boot(); };
+  im.src = SRC[k];
+  IMG[k] = im;
+}
+
+/* ---------------- level data (World 1-1, 212 x 15 tiles) ---------------- */
+const LEVEL_ROWS = `                                                                                                                                                                                                                    
+                                                                                                                                                                                                                    
+                   123              1223                           123              1223                           123              1223                           123              1223              f             
+        123        456     12223    4556                123        456     12223    4556                123        456     12223    4556                123        456     12223    4556              F 123         
+        456                45556                        456                45556                        456                45556                        456                45556                      F 456         
+                      ?                                                         BBBBBBBB   BBB?              ?           BBB    B??B                                                        CC        F             
+                                                                                                                                                                                           CCC        F             
+                                                                                                                                                                                          CCCC        F             
+                                                                                                                                                                                         CCCCC        F    ooo      
+                ?   B?B?B                     pq         pq     X            B?B              B     BB    ?  ?  ?     B          BB      C  C          CC  C            BB?B            CCCCCC        F    ebc      
+  l                                   pq      rs  l      rs                                       l                                     CC  CC    l   CCC  CC                          CCCCCCC    l   F   oaaao     
+ ijk             l          pq        rs      rs ijk     rs      l                               ijk             l                     CCC  CCC  ijk CCCC  CCC   l pq              pq CCCCCCCC   ijk  F   bbdbb  l  
+ijnmk      78889ijk    789  rs        rs 7889 rsijnmk    rs78889ijk    789               7889   ijnmk      78889ijk    789            CCCC88CCCCijnmCCCCC  CCCC9ijkrs  789         rsCCCCCCCCC  ijnmk C   bbxbb9ijk 
+GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG  GGGGGGGGGGGGGGG   GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG  GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG
+GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG  GGGGGGGGGGGGGGG   GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG  GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG`.split('\n');
+// power-up '?' blocks (mushroom when small, fire flower when big)
+const POWER_BLOCKS = [[22, 5], [78, 9], [94, 5], [109, 5], [129, 5]];
+// enemy spawns: [type, centerX, feetY]
+const SPAWN_DEFS = [
+  ['goomba', 360, 208], ['goomba', 648, 208], ['goomba', 824, 208], ['goomba', 848, 208],
+  ['goomba', 1288, 80], ['goomba', 1320, 80],
+  ['goomba', 1560, 208], ['goomba', 1584, 208],
+  ['koopa', 1720, 208],
+  ['goomba', 1832, 208], ['goomba', 1856, 208],
+  ['goomba', 1992, 208], ['goomba', 2016, 208], ['goomba', 2056, 208], ['goomba', 2080, 208],
+  ['goomba', 2792, 208], ['goomba', 2816, 208]
+];
+
+/* ---------------- tile / sprite definitions ---------------- */
+const TILEDEF = {
+  'G': [0, 0], 'B': [224, 0], 'b': [16, 0], 'U': [32, 0], 'C': [48, 0],
+  'p': [0, 80], 'q': [16, 80], 'r': [0, 96], 's': [16, 96],
+  '1': [176, 160], '2': [192, 160], '3': [208, 160],
+  '4': [176, 176], '5': [192, 176], '6': [208, 176],
+  '7': [176, 192], '8': [192, 192], '9': [208, 192],
+  'i': [64, 112], 'j': [80, 112], 'k': [96, 112], 'l': [112, 112], 'm': [48, 112], 'n': [192, 112],
+  'a': [128, 0], 'o': [144, 0], 'c': [160, 0], 'd': [176, 0], 'e': [192, 0],
+  'f': [128, 128], 'F': [192, 208]
+};
+const SOLID = new Set(['G', 'B', 'C', 'U', '?', 'p', 'q', 'r', 's']);
+const FRAME_DEF = {
+  ms_idle: [0, 88, 16, 16], ms_r1: [16, 88, 16, 16], ms_r2: [32, 88, 16, 16], ms_r3: [48, 88, 16, 16],
+  ms_skid: [64, 88, 16, 16], ms_jump: [80, 88, 16, 16], ms_die: [96, 88, 16, 16],
+  ms_climb1: [0, 104, 16, 16], ms_climb2: [16, 104, 16, 16],
+  mb_idle: [112, 88, 16, 32], mb_r1: [128, 88, 16, 32], mb_r2: [144, 88, 16, 32], mb_r3: [160, 88, 16, 32],
+  mb_skid: [176, 88, 16, 32], mb_jump: [192, 88, 16, 32], mb_crouch: [0, 120, 16, 32],
+  g1: [80, 0, 16, 16], g2: [96, 0, 16, 16], gflat: [112, 0, 16, 16],
+  k1: [224, 0, 16, 24], k2: [240, 0, 16, 24], kshell: [208, 168, 16, 16], kwake: [208, 192, 16, 24],
+  flower: [128, 32, 16, 16], star: [96, 144, 16, 16], star2: [48, 144, 16, 16], flag: [128, 64, 16, 16]
+};
+const FONT_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ©!-×.';
+
+function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+let TC = {}, TCQ = [], TCOIN = [], TBRICK = [], CV = {}, MUSH_R = null, MUSH_G = null;
+const fontCache = {};
+
+function buildCvs() {
+  // tiles
+  for (const ch in TILEDEF) {
+    const [sx, sy] = TILEDEF[ch];
+    const c = makeCanvas(16, 16);
+    c.getContext('2d').drawImage(IMG.tiles, sx, sy, 16, 16, 0, 0, 16, 16);
+    TC[ch] = c;
+  }
+  TCQ = [[64, 0], [80, 0], [96, 0]].map(([sx, sy]) => {
+    const c = makeCanvas(16, 16);
+    c.getContext('2d').drawImage(IMG.tiles, sx, sy, 16, 16, 0, 0, 16, 16);
+    return c;
+  });
+  TCOIN = [0, 16, 32].map(sy => {
+    const c = makeCanvas(16, 16);
+    c.getContext('2d').drawImage(IMG.tiles, 240, sy, 16, 16, 0, 0, 16, 16);
+    return c;
+  });
+  TBRICK = [0, 1, 2, 3].map(i => {
+    const c = makeCanvas(8, 8);
+    c.getContext('2d').drawImage(IMG.tiles, 224 + (i % 2) * 8, Math.floor(i / 2) * 8, 8, 8, 0, 0, 8, 8);
+    return c;
+  });
+
+  // sprite frames + palette variants (0 normal, 1 fire, 2/3 star flash)
+  const RED = [189, 65, 49], OL1 = [136, 112, 0], OL2 = [121, 123, 0];
+  const WHT = [252, 252, 252], GRN = [147, 220, 0], ORG = [236, 167, 50];
+  const VFORM = {
+    1: [[RED, WHT], [OL1, RED], [OL2, RED]],
+    2: [[RED, ORG], [OL1, WHT], [OL2, WHT]],
+    3: [[RED, GRN], [OL1, WHT], [OL2, WHT]]
+  };
+  for (const name in FRAME_DEF) {
+    const [sx, sy, sw, sh] = FRAME_DEF[name];
+    const isMario = name[0] === 'm' && name[1] === 's' || name[0] === 'm' && name[1] === 'b';
+    const variants = [null, null, null, null];
+    for (let v = 0; v < 4; v++) {
+      const c = makeCanvas(sw, sh), x = c.getContext('2d');
+      x.drawImage(IMG.sprites, sx, sy, sw, sh, 0, 0, sw, sh);
+      if (v > 0 && isMario) {
+        const id = x.getImageData(0, 0, sw, sh), d = id.data, map = VFORM[v];
+        for (let i = 0; i < d.length; i += 4) {
+          if (!d[i + 3]) continue;
+          for (const [a, b] of map) {
+            if (d[i] === a[0] && d[i + 1] === a[1] && d[i + 2] === a[2]) { d[i] = b[0]; d[i + 1] = b[1]; d[i + 2] = b[2]; break; }
+          }
+        }
+        x.putImageData(id, 0, 0);
+      }
+      variants[v] = c;
+    }
+    CV[name] = variants;
+  }
+
+  // super mushroom / 1-up mushroom (16x16 pixel art)
+  MUSH_R = mkMushroom(false);
+  MUSH_G = mkMushroom(true);
+}
+
+function mkMushroom(green) {
+  const rows = [
+    '....RRRRRRRR....',
+    '..RRRRRRRRRRRR..',
+    '.RRRRRRRRRRRRRR.',
+    '.RRWWWWRRRRWWWR.',
+    'RRRWWWWRRRRWWWRR',
+    'RRRWWWWRRRRWWWRR',
+    'RRRRWWWRRRRWWWRR',
+    'RRRRRRRRRRRRRRRR',
+    '.SSSSSSSSSSSSSS.',
+    'SSSSSSSSSSSSSSSS',
+    'SSKKSSSSSSSSKKSS',
+    'SSKKSSSSSSSSKKSS',
+    'SSKKSSSSSSSSKKSS',
+    'SSSSSSSSSSSSSSSS',
+    'SSSSSSSSSSSSSSSS',
+    '.SSSSSSSSSSSSSS.'
+  ];
+  const pal = green
+    ? { R: [27, 157, 0], W: [252, 252, 252], S: [255, 209, 203], K: [0, 0, 0] }
+    : { R: [216, 58, 18], W: [252, 252, 252], S: [255, 209, 203], K: [0, 0, 0] };
+  const c = makeCanvas(16, 16), x = c.getContext('2d');
+  const id = x.createImageData(16, 16);
+  for (let y = 0; y < 16; y++) for (let i = 0; i < 16; i++) {
+    const ch = rows[y][i]; if (ch === '.') continue;
+    const p = pal[ch], o = (y * 16 + i) * 4;
+    id.data[o] = p[0]; id.data[o + 1] = p[1]; id.data[o + 2] = p[2]; id.data[o + 3] = 255;
+  }
+  x.putImageData(id, 0, 0);
+  return c;
+}
+
+/* ---------------- game state ---------------- */
+const G = {
+  state: 'title', t: 0, score: 0, coins: 0, lives: 3, time: 400, timeAcc: 0, camX: 0,
+  paused: false, best: 0, stompCombo: 0, hurry: false,
+  flagPhase: 0, flagT: 0, flagT2: 0, flagY: 48, fireworks: 0, castleFlag: 0
+};
+let grid = [], contents = new Map(), spawnList = [], entities = [], particles = [], popups = [], bumps = [];
+let marioVisible = true;
+const mario = {
+  x: 40, y: 208, w: 12, h: 16, vx: 0, vy: 0, power: 0, dir: 1,
+  onGround: true, jumping: false, crouch: false, skid: false,
+  anim: 0, animT: 0, invuln: 0, star: 0, growT: 0, shrinkT: 0,
+  dead: false, dieT: 0, pit: false, fireT: 0, flagMode: 0
+};
+
+function loadBest() { try { G.best = +(localStorage.getItem('smb11_best') || 0) || 0; } catch (_) { G.best = 0; } }
+function saveBest() { try { if (G.score > G.best) { G.best = G.score; localStorage.setItem('smb11_best', String(G.best)); } } catch (_) {} }
+
+/* ---------------- tile helpers ---------------- */
+function at(tx, ty) {
+  if (tx < 0) return 'G';
+  if (tx >= TW || ty < 0 || ty >= TH) return ' ';
+  return grid[ty][tx];
+}
+function setAt(tx, ty, ch) { if (tx >= 0 && tx < TW && ty >= 0 && ty < TH) grid[ty][tx] = ch; }
+function tileSolid(tx, ty) {
+  if (tx < 0) return true;
+  if (tx >= TW || ty < 0 || ty >= TH) return false;
+  return SOLID.has(grid[ty][tx]);
+}
+function isSolidUp(tx, ty) {
+  if (tx < 0) return true;
+  if (tx >= TW || ty < 0 || ty >= TH) return false;
+  const ch = grid[ty][tx];
+  return SOLID.has(ch) || ch === 'X';
+}
+function rowSolid(ty, x0, x1) {
+  const l = Math.floor(x0 / T), r = Math.floor((x1 - 0.001) / T);
+  for (let tx = l; tx <= r; tx++) if (tileSolid(tx, ty)) return true;
+  return false;
+}
+function rowSolidUp(ty, x0, x1) {
+  const l = Math.floor(x0 / T), r = Math.floor((x1 - 0.001) / T);
+  for (let tx = l; tx <= r; tx++) if (isSolidUp(tx, ty)) return true;
+  return false;
+}
+function colSolid(tx, y0, y1) {
+  const t = Math.floor(y0 / T), b = Math.floor((y1 - 0.001) / T);
+  for (let ty = t; ty <= b; ty++) if (tileSolid(tx, ty)) return true;
+  return false;
+}
+function boxSolid(x, y0, y1, w) {
+  const l = Math.floor((x - w / 2) / T), r = Math.floor((x + w / 2 - 0.001) / T);
+  const t = Math.floor(y0 / T), b = Math.floor((y1 - 0.001) / T);
+  for (let ty = t; ty <= b; ty++) for (let tx = l; tx <= r; tx++) if (tileSolid(tx, ty)) return true;
+  return false;
+}
+function moveX(e) {
+  e.x += e.vx;
+  const y0 = e.y - e.h + 1, y1 = e.y - 1;
+  if (e.vx > 0) {
+    const r = Math.floor((e.x + e.w / 2 - 0.001) / T);
+    if (colSolid(r, y0, y1)) { e.x = r * T - e.w / 2 - 0.001; return true; }
+  } else if (e.vx < 0) {
+    const l = Math.floor((e.x - e.w / 2) / T);
+    if (colSolid(l, y0, y1)) { e.x = (l + 1) * T + e.w / 2 + 0.001; return true; }
+  }
+  return false;
+}
+function moveY(e) {
+  e.y += e.vy; e.onGround = false;
+  if (e.vy >= 0) {
+    const b = Math.floor(e.y / T);
+    if (rowSolid(b, e.x - e.w / 2 + 1, e.x + e.w / 2 - 1)) { e.y = b * T - 0.001; e.vy = 0; e.onGround = true; return 'ground'; }
+  } else {
+    const t = Math.floor((e.y - e.h) / T);
+    if (rowSolid(t, e.x - e.w / 2 + 1, e.x + e.w / 2 - 1)) { e.y = (t + 1) * T + e.h; e.vy = 0; return 'ceiling'; }
+  }
+  return null;
+}
+
+/* ---------------- level build / reset ---------------- */
+function resetMario() {
+  Object.assign(mario, {
+    x: 40, y: 13 * 16 - 0.01, w: 12, h: 16, vx: 0, vy: 0, power: 0, dir: 1,
+    onGround: true, jumping: false, crouch: false, skid: false,
+    anim: 0, animT: 0, invuln: 0, star: 0, growT: 0, shrinkT: 0,
+    dead: false, dieT: 0, pit: false, fireT: 0, flagMode: 0
+  });
+}
+function buildLevel() {
+  grid = LEVEL_ROWS.map(r => r.split(''));
+  contents = new Map();
+  for (const [x, y] of POWER_BLOCKS) contents.set(y * TW + x, 'mush');
+  contents.set(9 * TW + 94, { kind: 'multi', left: 6 });
+  contents.set(9 * TW + 100, 'star');
+  spawnList = SPAWN_DEFS.map(s => ({ type: s[0], x: s[1], y: s[2], done: false }));
+  entities = []; particles = []; popups = []; bumps = [];
+  G.camX = 0; G.flagPhase = 0; G.flagY = 48; G.flagT = 0; G.flagT2 = 0; G.castleFlag = 0; G.fireworks = 0;
+  marioVisible = true;
+  resetMario();
+}
+
+/* ---------------- scoring / popups ---------------- */
+function pad(n, l) { return String(Math.max(0, Math.floor(n))).padStart(l, '0'); }
+function addScore(n, x, y) {
+  G.score += n;
+  if (x !== undefined && y !== undefined) popups.push({ x, y, text: String(n), t: 0 });
+}
+function addCoin() {
+  G.coins++; G.score += 200;
+  if (G.coins >= 100) { G.coins -= 100; G.lives++; AudioSys.sfx.oneup(); }
+}
+function addLife(x, y) {
+  G.lives++; AudioSys.sfx.oneup();
+  if (x !== undefined) popups.push({ x, y, text: '1UP', t: 0 });
+}
+function comboScore(x, y) {
+  const c = G.stompCombo;
+  if (c >= 8) { addLife(x, y - 12); }
+  else { addScore([100, 200, 400, 800, 1000, 2000, 4000, 8000][c], x, y - 12); }
+  G.stompCombo = c + 1;
+}
+
+/* ---------------- blocks ---------------- */
+function bumpAt(tx, ty) {
+  if (!bumps.some(b => b.tx === tx && b.ty === ty)) bumps.push({ tx, ty, t: 0 });
+  bumpKill(tx, ty);
+}
+function bumpKill(tx, ty) {
+  for (const e of entities) {
+    if (e.dead) continue;
+    if (e.type === 'goomba' || e.type === 'koopa') {
+      if (e.state === 'flip' || e.state === 'squash') continue;
+      if (Math.abs(e.y - ty * T) <= 6 && e.x + e.w / 2 > tx * T - 2 && e.x - e.w / 2 < tx * T + 18) flipKill(e, e.x < tx * T + 8 ? -1 : 1, true);
+    } else if (e.type === 'item' && e.rise === 0) {
+      if (Math.abs(e.y - ty * T) <= 6 && e.x > tx * T - 10 && e.x < tx * T + 26) e.vy = -3.2;
+    }
+  }
+}
+function coinFromBlock(tx, ty) {
+  particles.push({ kind: 'coin', x: tx * T + 8, y: ty * T, vy: -5.4, t: 0 });
+  addCoin();
+  AudioSys.sfx.coin();
+}
+function hitBlock(tx, ty) {
+  const ch = at(tx, ty), key = ty * TW + tx;
+  if (ch === 'X') {                    // hidden block -> 1-up
+    setAt(tx, ty, 'U'); bumpAt(tx, ty);
+    spawnItem('1up', tx, ty);
+    return;
+  }
+  if (ch === '?') {
+    const c = contents.get(key) || 'coin'; contents.delete(key);
+    setAt(tx, ty, 'U'); bumpAt(tx, ty);
+    if (c === 'coin') coinFromBlock(tx, ty); else spawnItem(c, tx, ty);
+    return;
+  }
+  if (ch === 'B') {
+    const c = contents.get(key);
+    if (c === 'star') { contents.delete(key); setAt(tx, ty, 'U'); bumpAt(tx, ty); spawnItem('star', tx, ty); return; }
+    if (c && c.kind === 'multi') {
+      coinFromBlock(tx, ty); c.left--; bumpAt(tx, ty);
+      if (c.left <= 0) { contents.delete(key); setAt(tx, ty, 'U'); }
+      return;
+    }
+    if (mario.power > 0) {
+      setAt(tx, ty, ' '); bumpKill(tx, ty); breakBrick(tx, ty);
+      addScore(50, tx * T + 8, ty * T);
+      AudioSys.sfx.brk();
+    } else { bumpAt(tx, ty); AudioSys.sfx.bump(); }
+    return;
+  }
+  AudioSys.sfx.bump(); bumpKill(tx, ty);
+}
+function breakBrick(tx, ty) {
+  const px = tx * T, py = ty * T;
+  const specs = [[0, 0, -1.2, -4.2, 0], [8, 0, 1.2, -4.2, 1], [0, 8, -1.0, -2.4, 2], [8, 8, 1.0, -2.4, 3]];
+  for (const [dx, dy, vx, vy, q] of specs) particles.push({ kind: 'debris', x: px + dx, y: py + dy, vx, vy, q, t: 0 });
+}
+function spawnItem(kind, tx, ty) {
+  if (kind === 'mush' && mario.power > 0) kind = 'flower';
+  const x = tx * T + 8;
+  entities.push({ type: 'item', kind, x, y: ty * T + 16, by: ty * T, w: 14, h: 16, vx: 0, vy: 0, rise: 16, dir: 1, t: 0, dead: false });
+  AudioSys.sfx.sprout();
+}
+
+/* ---------------- mario ---------------- */
+function updateMario() {
+  const m = mario;
+  if (m.invuln > 0) m.invuln--;
+  if (m.star > 0) m.star--;
+  if (m.fireT > 0) m.fireT--;
+
+  // crouch (big only)
+  const wantCrouch = keys.down && m.power > 0 && m.onGround;
+  if (wantCrouch && !m.crouch) { m.crouch = true; m.h = 16; }
+  else if (!wantCrouch && m.crouch) {
+    if (!boxSolid(m.x, m.y - 32, m.y - 16, m.w)) { m.crouch = false; m.h = 32; }
+  }
+
+  // horizontal motion
+  const acc = keys.run ? 0.082 : 0.05;
+  const max = keys.run ? 2.55 : 1.55;
+  const prevAbs = Math.abs(m.vx);
+  m.skid = false;
+  if (m.crouch && m.onGround) {
+    m.vx = Math.abs(m.vx) <= 0.06 ? 0 : m.vx - Math.sign(m.vx) * 0.06;
+  } else if (keys.left && !keys.right) {
+    if (m.vx > 0 && m.onGround) { m.vx -= 0.2; m.skid = true; } else m.vx -= m.onGround ? acc : acc * 0.85;
+    if (m.onGround) m.dir = -1;
+  } else if (keys.right && !keys.left) {
+    if (m.vx < 0 && m.onGround) { m.vx += 0.2; m.skid = true; } else m.vx += m.onGround ? acc : acc * 0.85;
+    if (m.onGround) m.dir = 1;
+  } else if (m.onGround) {
+    m.vx = Math.abs(m.vx) <= 0.06 ? 0 : m.vx - Math.sign(m.vx) * 0.06;
+  }
+  const cap = m.onGround ? max : Math.max(max, prevAbs);
+  if (Math.abs(m.vx) > cap) m.vx = Math.sign(m.vx) * cap;
+
+  // jump
+  if (pressed.jump && m.onGround && !m.crouch) {
+    const s = Math.abs(m.vx);
+    m.vy = s < 1 ? -5.2 : s < 2.1 ? -5.45 : -5.7;
+    m.jumping = true; m.onGround = false; G.stompCombo = 0;
+    (m.power ? AudioSys.sfx.bigjump : AudioSys.sfx.jump)();
+  }
+  // fireball
+  if (pressed.run && m.power === 2 && !m.crouch && m.fireT <= 0) {
+    let cnt = 0; for (const e of entities) if (e.type === 'fireball' && !e.dead) cnt++;
+    if (cnt < 2) { spawnFireball(); m.fireT = 8; }
+  }
+
+  // gravity
+  const g = (m.vy < 0 && keys.jump && m.jumping) ? 0.19 : 0.5;
+  m.vy = Math.min(4.6, m.vy + g);
+  if (m.vy >= 0) m.jumping = false;
+
+  // horizontal move (keep speed when pressed against a wall — SMB-style wall-slide jump)
+  moveX(m);
+  const minX = G.camX + 8;
+  if (m.x < minX) { m.x = minX; if (m.vx < 0) m.vx = 0; }
+
+  // vertical move
+  m.y += m.vy; m.onGround = false;
+  if (m.vy >= 0) {
+    const b = Math.floor(m.y / T);
+    if (rowSolid(b, m.x - m.w / 2 + 1, m.x + m.w / 2 - 1)) {
+      m.y = b * T - 0.001; m.vy = 0; m.onGround = true; m.jumping = false; G.stompCombo = 0;
+    }
+  } else {
+    const t = Math.floor((m.y - m.h) / T);
+    if (rowSolidUp(t, m.x - m.w / 2 + 1, m.x + m.w / 2 - 1)) {
+      m.y = (t + 1) * T + m.h; m.vy = 0;
+      const l = Math.floor((m.x - m.w / 2) / T), r = Math.floor((m.x + m.w / 2 - 0.001) / T);
+      let best = -1, bd = 999;
+      for (let tx = l; tx <= r; tx++) {
+        if (isSolidUp(tx, t)) { const d = Math.abs(tx * T + 8 - m.x); if (d < bd) { bd = d; best = tx; } }
+      }
+      if (best >= 0) hitBlock(best, t);
+    }
+  }
+
+  // pit
+  if (m.y > H + 16) { killMario(true); return; }
+
+  // flagpole trigger (reaches the pole column, even while blocked by the base block)
+  if (m.x >= POLE_X - 16 && m.x <= POLE_X + 10 && m.y > 24 && m.y <= 209) { startFlag(); return; }
+
+  // run animation
+  if (!m.onGround) m.anim = 4;
+  else if (Math.abs(m.vx) < 0.1) { m.anim = 0; m.animT = 0; }
+  else {
+    m.animT += Math.abs(m.vx) * 0.6 + 0.4;
+    if (m.animT >= 6) { m.animT = 0; m.anim = (m.anim >= 1 && m.anim < 3) ? m.anim + 1 : 1; }
+    if (m.anim < 1 || m.anim > 3) m.anim = 1;
+  }
+}
+function spawnFireball() {
+  const m = mario;
+  entities.push({ type: 'fireball', x: m.x + m.dir * 8, y: m.y - (m.crouch ? 9 : 20), vx: m.dir * 3.4, vy: 1.2, t: 0, dead: false });
+  AudioSys.sfx.fire();
+}
+function damageMario() {
+  const m = mario;
+  if (m.invuln > 0 || m.star > 0 || m.growT > 0 || m.shrinkT > 0 || m.dead || G.state !== 'play') return;
+  if (m.power > 0) {
+    m.power = 0; m.h = 16; m.crouch = false; m.shrinkT = 32; m.invuln = 150;
+    AudioSys.sfx.pipe();
+  } else killMario(false);
+}
+function killMario(pit) {
+  if (mario.dead) return;
+  const m = mario;
+  m.dead = true; m.dieT = pit ? 15 : 0; m.pit = !!pit; m.vx = 0; m.vy = pit ? 0 : -5.0;
+  m.power = 0; m.h = 16; m.crouch = false; m.jumping = false; m.star = 0; m.invuln = 0;
+  AudioSys.musicStop(); AudioSys.jingle('die');
+  G.state = 'dying'; G.t = 0;
+}
+function collectItem(e) {
+  e.dead = true;
+  const m = mario;
+  if (e.kind === '1up') { addLife(e.x, e.y - 16); return; }
+  if (e.kind === 'star') { m.star = 660; addScore(1000, e.x, e.y - 16); AudioSys.sfx.power(); return; }
+  addScore(1000, e.x, e.y - 16);
+  if (e.kind === 'mush') {
+    if (m.power === 0) { m.power = 1; m.growT = 32; }
+    AudioSys.sfx.power();
+  } else if (e.kind === 'flower') {
+    if (m.power === 0) { m.power = 1; m.growT = 32; }
+    else if (m.power === 1) { m.power = 2; m.growT = 24; }
+    AudioSys.sfx.power();
+  }
+}
+
+/* ---------------- enemies & items ---------------- */
+function spawnEnemy(s) {
+  if (s.type === 'goomba') {
+    entities.push({ type: 'goomba', x: s.x, y: s.y, w: 14, h: 14, vx: -0.42, vy: 0, dir: -1, anim: 0, state: 'walk', t: 0, dead: false, onGround: false });
+  } else if (s.type === 'koopa') {
+    entities.push({ type: 'koopa', x: s.x, y: s.y, w: 13, h: 23, vx: -0.4, vy: 0, dir: -1, anim: 0, state: 'walk', t: 0, dead: false, onGround: false });
+  }
+}
+function updateGoomba(e) {
+  if (e.state === 'squash') { e.t++; if (e.t > 34) e.dead = true; return; }
+  if (e.state === 'flip') { e.x += e.vx; e.y += e.vy; e.vy += 0.38; if (e.y > H + 24) e.dead = true; return; }
+  e.anim++;
+  e.vy = Math.min(4.6, e.vy + 0.38);
+  e.vx = e.dir * 0.42;
+  if (moveX(e)) { e.dir = -e.dir; e.vx = e.dir * 0.42; }
+  moveY(e);
+  if (e.y > H + 24) e.dead = true;
+}
+function updateKoopa(e) {
+  if (e.state === 'flip') { e.x += e.vx; e.y += e.vy; e.vy += 0.38; if (e.y > H + 24) e.dead = true; return; }
+  if (e.state === 'shell') {
+    e.t++;
+    if (e.t > 420) { e.state = 'walk'; e.h = 23; e.w = 13; e.dir = (mario.x < e.x) ? -1 : 1; e.t = 0; e.anim = 0; }
+    e.vy = Math.min(4.6, e.vy + 0.38); moveY(e);
+    if (e.y > H + 24) e.dead = true;
+    return;
+  }
+  if (e.state === 'shellMove') {
+    if (e.grace > 0) e.grace--;
+    e.vx = e.dir * 3.4;
+    if (moveX(e)) { e.dir = -e.dir; }
+    e.vy = Math.min(4.6, e.vy + 0.38); moveY(e);
+    for (const o of entities) {
+      if (o === e || o.dead) continue;
+      if (o.type !== 'goomba' && o.type !== 'koopa') continue;
+      if (o.state === 'flip' || o.state === 'squash') continue;
+      if (Math.abs(o.x - e.x) < (o.w + e.w) / 2 && Math.abs(o.y - e.y) < 14) flipKill(o, e.dir, true);
+    }
+    if (e.y > H + 24) e.dead = true;
+    return;
+  }
+  // walking
+  e.anim++;
+  e.vy = Math.min(4.6, e.vy + 0.38);
+  e.vx = e.dir * 0.4;
+  if (moveX(e)) { e.dir = -e.dir; e.vx = e.dir * 0.4; }
+  moveY(e);
+  if (e.y > H + 24) e.dead = true;
+}
+function updateItem(e) {
+  e.t++;
+  if (e.rise > 0) { e.rise--; e.y -= 1; return; }
+  if (e.kind === 'flower') return;
+  e.vy = Math.min(4.6, e.vy + 0.35);
+  if (e.kind === 'star') {
+    e.vx = e.dir * 1.1;
+    if (moveX(e)) e.dir = -e.dir;
+    const r = moveY(e);
+    if (r === 'ground') e.vy = -3.0;
+    if (e.x < G.camX + 10) { e.x = G.camX + 10; e.dir = 1; }
+  } else {
+    e.vx = e.dir * 0.55;
+    if (moveX(e)) e.dir = -e.dir;
+    moveY(e);
+  }
+  if (e.y > H + 24) e.dead = true;
+}
+function updateFireball(e) {
+  e.t++;
+  e.x += e.vx;
+  const tx = Math.floor((e.x + Math.sign(e.vx) * 4) / T);
+  if (tileSolid(tx, Math.floor(e.y / T))) { e.dead = true; popSpark(e.x, e.y); return; }
+  e.vy = Math.min(3.2, e.vy + 0.28); e.y += e.vy;
+  if (e.vy > 0) {
+    const by = Math.floor((e.y + 4) / T);
+    if (rowSolid(by, e.x - 2, e.x + 2)) { e.y = by * T - 4; e.vy = -2.6; }
+  }
+  if (e.t > 220 || e.x < G.camX - 16 || e.x > G.camX + W + 16) { e.dead = true; return; }
+  for (const o of entities) {
+    if (o.dead) continue;
+    if (o.type !== 'goomba' && o.type !== 'koopa') continue;
+    if (o.state === 'squash' || o.state === 'flip') continue;
+    if (Math.abs(o.x - e.x) < o.w / 2 + 4 && e.y + 4 > o.y - o.h && e.y - 4 < o.y) {
+      flipKill(o, Math.sign(e.vx), true); e.dead = true; popSpark(e.x, e.y); return;
+    }
+  }
+}
+function popSpark(x, y) {
+  for (let i = 0; i < 4; i++) {
+    const a = Math.random() * 6.28;
+    particles.push({ kind: 'fw', x, y, vx: Math.cos(a) * 0.8, vy: Math.sin(a) * 0.8 - 0.5, t: 0, c: '#f8d838' });
+  }
+}
+function flipKill(e, dir, quiet) {
+  if (e.state === 'flip' || e.state === 'squash') return;
+  e.state = 'flip'; e.vy = -3.2; e.vx = (dir || 1) * 0.9; e.t = 0;
+  addScore(e.type === 'koopa' ? 200 : 100, e.x, e.y - 10);
+  if (!quiet) AudioSys.sfx.kick();
+}
+function kickShell(e) {
+  const m = mario;
+  e.state = 'shellMove'; e.t = 0; e.grace = 8;
+  e.dir = (m.x < e.x) ? 1 : -1;
+  e.x += e.dir * 2;
+  e.vx = e.dir * 3.4;
+  AudioSys.sfx.kick();
+  addScore(400, e.x, e.y - 10);
+}
+function stompEnemy(e) {
+  const m = mario;
+  if (e.type === 'goomba') {
+    e.state = 'squash'; e.t = 0; e.vx = 0;
+  } else {
+    if (e.state === 'walk') { e.state = 'shell'; e.h = 16; e.w = 15; e.t = 0; e.vx = 0; }
+    else { e.state = 'shell'; e.h = 16; e.w = 15; e.vx = 0; e.t = 0; }
+  }
+  comboScore(e.x, e.y - 8);
+  m.vy = keys.jump ? -5.0 : -3.6;
+  m.jumping = keys.jump;
+  AudioSys.sfx.stomp();
+}
+function updateEntities() {
+  for (const e of entities) {
+    if (e.dead) continue;
+    if (e.type === 'goomba') updateGoomba(e);
+    else if (e.type === 'koopa') updateKoopa(e);
+    else if (e.type === 'item') updateItem(e);
+    else if (e.type === 'fireball') updateFireball(e);
+    if (!e.dead && (e.type === 'goomba' || e.type === 'koopa' || e.type === 'item') && e.x < G.camX - 56) e.dead = true;
+  }
+  // walking enemies bounce off each other
+  for (let i = 0; i < entities.length; i++) {
+    const a = entities[i]; if (!isWalker(a)) continue;
+    for (let j = i + 1; j < entities.length; j++) {
+      const b = entities[j]; if (!isWalker(b)) continue;
+      if (Math.abs(a.x - b.x) < (a.w + b.w) / 2 - 1 && Math.abs(a.y - b.y) < 12) {
+        const d = a.x < b.x ? -1 : 1;
+        a.dir = d; b.dir = -d;
+        a.x += d * 0.6; b.x -= d * 0.6;
+      }
+    }
+  }
+  entities = entities.filter(e => !e.dead);
+}
+function isWalker(e) {
+  return !e.dead && ((e.type === 'goomba' && e.state === 'walk') || (e.type === 'koopa' && e.state === 'walk'));
+}
+function checkMarioEntities() {
+  const m = mario;
+  // items
+  for (const e of entities) {
+    if (e.dead || e.type !== 'item' || e.rise > 0) continue;
+    if (Math.abs(m.x - e.x) < (m.w + e.w) / 2 && (m.y - m.h) < e.y && m.y > e.y - e.h) collectItem(e);
+  }
+  // enemies
+  for (const e of entities) {
+    if (e.dead) continue;
+    if (e.type !== 'goomba' && e.type !== 'koopa') continue;
+    if (e.state === 'squash' || e.state === 'flip') continue;
+    if (Math.abs(m.x - e.x) >= (m.w + e.w) / 2 - 1) continue;
+    if (!((m.y - m.h) < e.y && m.y > e.y - e.h)) continue;
+    if (m.star > 0) { flipKill(e, m.x < e.x ? 1 : -1, false); continue; }
+    const fromAbove = m.vy > 0 && (m.y - (e.y - e.h)) < e.h * 0.65;
+    if (fromAbove) { stompEnemy(e); }
+    else if (e.type === 'koopa' && e.state === 'shell' && m.vy >= 0) { kickShell(e); }
+    else if (e.type === 'koopa' && e.state === 'shell') { /* rising past a resting shell: ignore */ }
+    else if (e.type === 'koopa' && e.state === 'shellMove' && e.grace > 0) { /* just kicked */ }
+    else { damageMario(); if (m.dead) return; }
+  }
+}
+function updateBumps() {
+  for (const b of bumps) b.t++;
+  bumps = bumps.filter(b => b.t < 10);
+}
+function updateParticles() {
+  for (const p of particles) {
+    p.t++;
+    if (p.kind === 'coin') { p.y += p.vy; p.vy += 0.35; }
+    else if (p.kind === 'debris') { p.x += p.vx; p.y += p.vy; p.vy += 0.35; }
+    else if (p.kind === 'fw') { p.x += p.vx; p.y += p.vy; p.vy += 0.08; }
+  }
+  particles = particles.filter(p => p.t < (p.kind === 'coin' ? 38 : (p.kind === 'debris' ? 160 : 46)));
+  for (const p of popups) p.t++;
+  popups = popups.filter(p => p.t < 44);
+}
+function updateCamera() {
+  const target = mario.x - 112;
+  if (target > G.camX) G.camX = Math.min(target, CAM_MAX);
+}
+
+/* ---------------- flagpole & clear sequence ---------------- */
+function startFlag() {
+  const m = mario;
+  m.vx = 0; m.vy = 0; m.jumping = false; m.crouch = false; m.h = m.power ? 32 : 16;
+  let pts;
+  if (m.y <= 80) pts = 5000;
+  else if (m.y <= 112) pts = 2000;
+  else if (m.y <= 144) pts = 800;
+  else if (m.y <= 176) pts = 400;
+  else pts = 100;
+  addScore(pts, m.x + 8, Math.max(48, m.y - 24));
+  m.x = POLE_X - 4;
+  m.y = Math.max(m.y, 52);
+  m.dir = 1; m.flagMode = 1; m.onGround = false;
+  G.state = 'flag'; G.flagPhase = 0; G.flagT = 0; G.flagT2 = 0;
+  G.flagY = Math.min(176, Math.max(48, m.y - 16));
+  G.fireworks = ((G.time % 10 === 3) || (G.time % 10 === 6) || (G.time % 10 === 9)) ? (G.time % 10) : 0;
+  AudioSys.musicStop();
+  AudioSys.sfx.flagpole();
+}
+function spawnFirework() {
+  const fx = 50 + Math.random() * 150, fy = 36 + Math.random() * 70;
+  const cols = ['#f8d838', '#fcbcb0', '#ffffff', '#93dc00'];
+  for (let i = 0; i < 14; i++) {
+    const a = i / 14 * Math.PI * 2, sp = 1.2 + Math.random() * 0.8;
+    particles.push({ kind: 'fw', x: fx + G.camX, y: fy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, t: 0, c: cols[i % 4] });
+  }
+  AudioSys.sfx.firework();
+}
+function stepFlag() {
+  const m = mario;
+  if (G.flagPhase === 0) {                     // slide down the pole
+    m.flagMode = 1;
+    m.y += 2.0;
+    if (m.y >= 192) { m.y = 192; G.flagPhase = 1; G.flagT = 0; }
+    G.flagY = Math.min(176, Math.max(48, m.y - 16));
+    updateParticles();
+    return;
+  }
+  if (G.flagPhase === 1) {                     // hop to the right of the pole
+    G.flagT++;
+    if (G.flagT >= 18) {
+      m.x = POLE_X + 10; m.flagMode = 0; m.dir = 1; m.vx = 1.15; m.vy = 0; m.onGround = true; m.anim = 1; m.animT = 0;
+      G.flagPhase = 2; G.flagT = 0;
+    }
+    updateParticles();
+    return;
+  }
+  if (G.flagPhase === 2) {                     // walk into the castle
+    m.vx = 1.15; m.x += m.vx;
+    m.vy = Math.min(4.6, m.vy + 0.5); m.y += m.vy;
+    const b = Math.floor(m.y / T);
+    if (m.vy >= 0 && rowSolid(b, m.x - 5, m.x + 5)) { m.y = b * T - 0.001; m.vy = 0; m.onGround = true; } else m.onGround = false;
+    m.animT += 1.15; if (m.animT >= 6) { m.animT = 0; m.anim = (m.anim >= 1 && m.anim < 3) ? m.anim + 1 : 1; }
+    if (G.camX < CAM_MAX) G.camX = Math.min(CAM_MAX, Math.max(G.camX, m.x - 112));
+    if (m.x >= 3272) {
+      marioVisible = false; G.flagPhase = 3; G.flagT = 0; G.flagT2 = 0;
+      AudioSys.jingle('clear');
+    }
+    updateParticles();
+    return;
+  }
+  // phase 3: castle flag rises, time bonus counts down, fireworks
+  G.flagT++;
+  if (G.castleFlag < 20) G.castleFlag = Math.min(20, G.castleFlag + 0.6);
+  if (G.time > 0) {
+    G.time--; G.score += 50;
+    if (G.time % 4 === 0) AudioSys.sfx.tick();
+    if (G.fireworks > 0 && G.flagT % 22 === 0) { spawnFirework(); G.fireworks--; }
+  } else {
+    G.flagT2++;
+    if (G.flagT2 > 36) { G.state = 'clear'; G.t = 0; G.flagT2 = 0; saveBest(); }
+  }
+  updateParticles();
+}
+
+/* ---------------- state machine ---------------- */
+function newGame() {
+  G.score = 0; G.coins = 0; G.lives = 3; G.stompCombo = 0;
+  startLevelIntro();
+}
+function startLevelIntro() {
+  G.state = 'intro'; G.t = 0; G.paused = false;
+  G.time = 400; G.timeAcc = 0; G.hurry = false; G.stompCombo = 0;
+  AudioSys.musicStop(); AudioSys.musicHurry(false);
+  buildLevel();
+}
+function togglePause() {
+  if (G.state !== 'play' && G.state !== 'flag') return;
+  G.paused = !G.paused;
+  AudioSys.pauseAudio(G.paused);
+  if (G.paused) AudioSys.sfx.pause();
+  updatePauseBtn();
+}
+function updatePauseBtn() {
+  const b = document.getElementById('bPause');
+  b.textContent = G.paused ? '▶' : '❚❚';
+}
+function doMute() {
+  const m = AudioSys.toggleMute();
+  const b = document.getElementById('bMute');
+  b.classList.toggle('off', m);
+}
+document.getElementById('bMute').addEventListener('click', e => { e.stopPropagation(); AudioSys.unlock(); doMute(); });
+document.getElementById('bPause').addEventListener('click', e => { e.stopPropagation(); togglePause(); });
+document.getElementById('bFull').addEventListener('click', e => {
+  e.stopPropagation();
+  const el = document.documentElement;
+  try {
+    if (!document.fullscreenElement) (el.requestFullscreen || el.webkitRequestFullscreen || function () {}).call(el);
+    else (document.exitFullscreen || document.webkitExitFullscreen || function () {}).call(document);
+  } catch (_) {}
+});
+let autoPaused = false;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if ((G.state === 'play' || G.state === 'flag') && !G.paused) { togglePause(); autoPaused = true; }
+  } else if (autoPaused) {
+    autoPaused = false;
+    if (G.paused) togglePause();
+  }
+});
+
+function step() {
+  G.t++;
+  if (G.state === 'title') {
+    if (pressed.start || pressed.jump) newGame();
+    clearPressed(); return;
+  }
+  if (G.state === 'intro') {
+    if (G.t > 96 || pressed.start || pressed.jump) {
+      G.state = 'play'; G.t = 0;
+      AudioSys.musicStart();
+    }
+    clearPressed(); return;
+  }
+  if (G.state === 'gameover' || G.state === 'clear') {
+    if (G.t > 30 && (pressed.start || pressed.jump)) { G.state = 'title'; G.t = 0; }
+    clearPressed(); return;
+  }
+  if (G.state === 'dying') {
+    clearPressed();
+    const m = mario;
+    m.dieT++;
+    if (m.dieT > 14) { m.vy = Math.min(4.6, m.vy + 0.4); m.y += m.vy; }
+    updateParticles();
+    if (m.dieT > 170) {
+      G.lives--;
+      if (G.lives <= 0) { G.state = 'gameover'; G.t = 0; AudioSys.jingle('gameover'); }
+      else startLevelIntro();
+    }
+    return;
+  }
+  if (G.state === 'flag') { clearPressed(); stepFlag(); return; }
+  // play
+  stepPlay();
+  clearPressed();
+}
+function clearPressed() { pressed.start = false; pressed.jump = false; pressed.run = false; }
+
+function stepPlay() {
+  const m = mario;
+  // transformation freeze
+  if (m.growT > 0) { m.growT--; if (m.growT === 0) m.h = m.power ? 32 : 16; return; }
+  if (m.shrinkT > 0) { m.shrinkT--; if (m.shrinkT === 0) m.h = m.power ? 32 : 16; return; }
+  // timer
+  G.timeAcc++;
+  if (G.timeAcc >= 24) {
+    G.timeAcc = 0; G.time--;
+    if (G.time === 100 && !G.hurry) { G.hurry = true; AudioSys.musicHurry(true); AudioSys.sfx.timeup(); }
+    if (G.time <= 0) { G.time = 0; killMario(true); return; }
+  }
+  // enemy spawns
+  for (const s of spawnList) {
+    if (!s.done && s.x < G.camX + 272) { s.done = true; spawnEnemy(s); }
+  }
+  updateMario();
+  if (G.state !== 'play') return;
+  updateEntities();
+  if (G.state !== 'play') return;
+  checkMarioEntities();
+  if (G.state !== 'play') return;
+  updateBumps();
+  updateParticles();
+  updateCamera();
+}
+
+/* ---------------- text helpers ---------------- */
+function fontFor(color) {
+  if (!color || color === '#fff') return IMG.font;
+  if (fontCache[color]) return fontCache[color];
+  const c = makeCanvas(136, 24), x = c.getContext('2d');
+  x.drawImage(IMG.font, 0, 0);
+  x.globalCompositeOperation = 'source-in';
+  x.fillStyle = color; x.fillRect(0, 0, 136, 24);
+  fontCache[color] = c;
+  return c;
+}
+function text(str, x, y, color) {
+  const f = fontFor(color);
+  let cx = Math.round(x);
+  for (let i = 0; i < str.length; i++) {
+    const ci = FONT_CHARS.indexOf(str[i]);
+    if (ci >= 0 && str[i] !== ' ') {
+      const idx = ci + 1;                       // glyph sheet: cell 0 is blank, glyphs start at cell 1
+      const gx = (idx % 17) * 8, gy = Math.floor(idx / 17) * 8;
+      ctx.drawImage(f, gx, gy, 8, 8, cx, Math.round(y), 8, 8);
+    }
+    cx += 8;
+  }
+}
+function textCenter(str, y, color) {
+  text(str, Math.round((W - str.length * 8) / 2), y, color);
+}
+
+/* ---------------- rendering ---------------- */
+function blitCv(c, x, y, flip) {
+  x = Math.round(x); y = Math.round(y);
+  if (flip) {
+    ctx.save(); ctx.translate(x + c.width, y); ctx.scale(-1, 1);
+    ctx.drawImage(c, 0, 0); ctx.restore();
+  } else ctx.drawImage(c, x, y);
+}
+
+function drawHUD() {
+  text('MARIO', 24, 14); text(pad(G.score, 6), 24, 24);
+  ctx.drawImage(IMG.tiles, 240, 16, 16, 16, 88, 18, 16, 16);
+  text('×' + pad(G.coins, 2), 106, 24);
+  text('WORLD', 144, 14); text('1-1', 152, 24);
+  text('TIME', 200, 14); text(pad(Math.max(0, G.time), 3), 208, 24);
+}
+
+function marioFrame() {
+  const m = mario;
+  if (m.dead) return 'ms_die';
+  if (m.flagMode === 1) return m.power > 0 ? 'mb_idle' : ((Math.floor(G.t / 4) % 2) ? 'ms_climb2' : 'ms_climb1');
+  if (m.crouch) return 'mb_crouch';
+  const big = m.power > 0;
+  if (!m.onGround) return big ? 'mb_jump' : 'ms_jump';
+  if (m.skid) return big ? 'mb_skid' : 'ms_skid';
+  if (!(Math.abs(m.vx) >= 0.1) || !m.anim) return big ? 'mb_idle' : 'ms_idle';
+  return (big ? 'mb_r' : 'ms_r') + m.anim;
+}
+function drawMario(cam) {
+  if (!marioVisible) return;
+  const m = mario;
+  let fr;
+  if (m.growT > 0) fr = (Math.floor(m.growT / 4) % 2) ? 'mb_idle' : 'ms_idle';
+  else if (m.shrinkT > 0) fr = (Math.floor(m.shrinkT / 4) % 2) ? 'ms_idle' : 'mb_idle';
+  else fr = marioFrame();
+  let v = 0;
+  if (m.star > 0) v = 1 + (Math.floor(G.t / 3) % 3);
+  else if (m.power === 2) v = 1;
+  if (m.invuln > 0 && Math.floor(G.t / 2) % 2 === 0) return;
+  const c = CV[fr][v] || CV[fr][0];
+  const flip = m.dir < 0 && !m.dead && m.flagMode !== 1;
+  blitCv(c, m.x - 8 - cam, m.y - c.height, flip);
+}
+
+function drawEntities(cam) {
+  for (const e of entities) {
+    if (e.dead) continue;
+    if (e.x - cam < -32 || e.x - cam > W + 32) continue;
+    if (e.type === 'goomba') {
+      if (e.state === 'squash') { ctx.drawImage(CV.gflat[0], Math.round(e.x - 8 - cam), Math.round(e.y - 16)); }
+      else if (e.state === 'flip') {
+        ctx.save(); ctx.translate(Math.round(e.x - cam), Math.round(e.y - 8)); ctx.rotate(Math.PI);
+        ctx.drawImage(CV.g1[0], -8, -8); ctx.restore();
+      } else {
+        const f = (Math.floor(e.anim / 8) % 2) ? CV.g2[0] : CV.g1[0];
+        ctx.drawImage(f, Math.round(e.x - 8 - cam), Math.round(e.y - 16));
+      }
+    } else if (e.type === 'koopa') {
+      if (e.state === 'walk') {
+        const f = (Math.floor(e.anim / 8) % 2) ? CV.k2[0] : CV.k1[0];
+        blitCv(f, e.x - 8 - cam, e.y - 24, e.dir < 0);
+      } else if (e.state === 'flip') {
+        ctx.save(); ctx.translate(Math.round(e.x - cam), Math.round(e.y - 8)); ctx.rotate(Math.PI);
+        ctx.drawImage(CV.kshell[0], -8, -8); ctx.restore();
+      } else if (e.state === 'shellMove') {
+        blitCv(CV.kshell[0], e.x - 8 - cam, e.y - 16, Math.floor(G.t / 4) % 2 === 0);
+      } else if (e.t > 360 && Math.floor(e.t / 8) % 2) {
+        blitCv(CV.kwake[0], e.x - 8 - cam, e.y - 24, e.dir < 0);
+      } else {
+        blitCv(CV.kshell[0], e.x - 8 - cam, e.y - 16);
+      }
+    } else if (e.type === 'item') {
+      let c = null;
+      if (e.kind === 'mush') c = MUSH_R;
+      else if (e.kind === '1up') c = MUSH_G;
+      else if (e.kind === 'flower') c = CV.flower[0];
+      else if (e.kind === 'star') c = (Math.floor(G.t / 6) % 2) ? CV.star[0] : CV.star2[0];
+      if (c) ctx.drawImage(c, Math.round(e.x - 8 - cam), Math.round(e.y - 16));
+    } else if (e.type === 'fireball') {
+      const fi = Math.floor(e.t / 3) % 4;
+      ctx.drawImage(IMG.sprites, 144 + (fi % 2) * 8, 32 + Math.floor(fi / 2) * 8, 8, 8, Math.round(e.x - 4 - cam), Math.round(e.y - 4), 8, 8);
+    }
+  }
+}
+
+function drawParticles(cam) {
+  for (const p of particles) {
+    if (p.kind === 'coin') {
+      const fi = [0, 1, 2, 1][Math.floor(p.t / 4) % 4];
+      ctx.drawImage(TCOIN[fi], Math.round(p.x - 8 - cam), Math.round(p.y - 8));
+    } else if (p.kind === 'debris') {
+      ctx.drawImage(TBRICK[p.q], Math.round(p.x - cam), Math.round(p.y));
+    } else if (p.kind === 'fw') {
+      ctx.fillStyle = p.c || '#fff';
+      ctx.fillRect(Math.round(p.x - cam), Math.round(p.y), 2, 2);
+    }
+  }
+  for (const p of popups) {
+    text(p.text, p.x - p.text.length * 4 - cam, p.y - p.t * 0.45);
+  }
+}
+
+function drawWorld() {
+  const cam = Math.floor(G.camX);
+  ctx.fillStyle = '#5c94fc'; ctx.fillRect(0, 0, W, H);
+
+  const bumpOff = {};
+  for (const b of bumps) bumpOff[b.tx + ',' + b.ty] = -(b.t <= 5 ? b.t : 10 - b.t);
+
+  // castle flag (behind the castle tiles)
+  if (G.castleFlag > 0) ctx.drawImage(CV.flag[0], 204 * 16 - cam, 128 - Math.round(G.castleFlag));
+
+  // tiles
+  const qf = [0, 0, 1, 2, 1][Math.floor(G.t / 10) % 5];
+  const c0 = Math.max(0, Math.floor(cam / T) - 1), c1 = Math.min(TW - 1, Math.floor((cam + W) / T) + 1);
+  for (let ty = 0; ty < TH; ty++) {
+    for (let tx = c0; tx <= c1; tx++) {
+      const ch = grid[ty][tx];
+      if (ch === ' ' || ch === 'X') continue;
+      const px = tx * T - cam, py = ty * T + (bumpOff[tx + ',' + ty] || 0);
+      if (px < -16 || px > W) continue;
+      if (ch === '?') ctx.drawImage(TCQ[qf], px, py);
+      else if (ch === 'x') { ctx.fillStyle = '#000'; ctx.fillRect(px, py, 16, 16); }
+      else { const c = TC[ch]; if (c) ctx.drawImage(c, px, py); }
+    }
+  }
+
+  // flag on the pole
+  ctx.drawImage(CV.flag[0], 198 * 16 - 8 - cam, Math.round(G.flagY));
+
+  drawEntities(cam);
+  drawParticles(cam);
+  drawMario(cam);
+  drawHUD();
+}
+
+function drawTitle() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(IMG.tiles, 0, 128, 176, 80, 40, 22, 176, 80);
+  if (Math.floor(G.t / 30) % 2 === 0) textCenter('PRESS ENTER', 114);
+  textCenter('1 PLAYER GAME', 134);
+  textCenter('TOP- ' + pad(G.best, 6), 154);
+  textCenter('©1985 NINTENDO', 176);
+  // decorative strip
+  for (let x = 0; x < W; x += 16) ctx.drawImage(TC['G'], x, 224);
+  ctx.drawImage(TCQ[[0, 0, 1, 2, 1][Math.floor(G.t / 10) % 5]], 120, 208);
+  ctx.drawImage(CV.ms_idle[0], 76, 208);
+  ctx.drawImage(CV.g1[0], 172, 208);
+}
+function drawGameOver() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  textCenter('GAME OVER', 108);
+  if (Math.floor(G.t / 30) % 2 === 0) textCenter('PRESS ENTER', 132);
+  textCenter('SCORE ' + pad(G.score, 6), 156);
+  textCenter('TOP-  ' + pad(G.best, 6), 172);
+}
+function drawIntro() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  drawHUD();
+  textCenter('WORLD 1-1', 96);
+  ctx.drawImage(CV.ms_idle[0], 96, 122);
+  text('× ' + G.lives, 120, 126);
+}
+function drawClearBanner() {
+  ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#000'; ctx.fillRect(50, 82, 156, 78);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(51, 83, 154, 76);
+  textCenter('COURSE CLEAR!', 94, '#f8d838');
+  textCenter('SCORE ' + pad(G.score, 6), 114);
+  if (Math.floor(G.t / 30) % 2 === 0) textCenter('PRESS ENTER', 132);
+}
+function drawPause() {
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
+  textCenter('PAUSE', 108);
+  textCenter('PRESS P TO RESUME', 130);
+}
+
+function render() {
+  if (G.state === 'title') { drawTitle(); return; }
+  if (G.state === 'gameover') { drawGameOver(); return; }
+  if (G.state === 'intro') { drawIntro(); return; }
+  drawWorld();
+  if (G.state === 'clear') drawClearBanner();
+  if (G.paused) drawPause();
+}
+
+/* ---------------- main loop ---------------- */
+let lastT = 0, accT = 0;
+const STEP_MS = 1000 / 60;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!lastT) lastT = now;
+  let dt = now - lastT; lastT = now;
+  if (dt > 200) dt = 200;
+  if (pressed.pause) { pressed.pause = false; togglePause(); }
+  accT += dt;
+  let steps = 0;
+  while (accT >= STEP_MS && steps < 5) {
+    accT -= STEP_MS;
+    if (!G.paused) step();
+    steps++;
+  }
+  if (steps >= 5) accT = 0;
+  render();
+}
+function boot() {
+  buildCvs();
+  loadBest();
+  buildLevel();
+  G.state = 'title'; G.t = 0;
+  updatePauseBtn();
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
